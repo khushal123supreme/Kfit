@@ -265,14 +265,21 @@ export const UserProfileViewerModal: React.FC<UserProfileViewerModalProps> = ({
                             )}
                           </button>
 
-                          {isExpanded && post.exercises_json?.length > 0 && (
+                          {isExpanded && (
                             <div className="mt-3 space-y-2 border-t border-neutral-800 pt-3">
+                              {post.photo_url && (
+                                <img
+                                  src={post.photo_url}
+                                  alt={`${post.title} photo`}
+                                  className="max-h-72 w-full rounded-xl border border-neutral-800 object-cover"
+                                />
+                              )}
                               {post.notes && (
                                 <p className="text-xs text-neutral-300 italic">
                                   "{post.notes}"
                                 </p>
                               )}
-                              {post.exercises_json.map((ex, i) => (
+                              {post.exercises_json?.map((ex, i) => (
                                 <div
                                   key={`${ex.exerciseId}-${i}`}
                                   className="rounded-lg border border-neutral-800 bg-[#0D0D0D] p-2.5"

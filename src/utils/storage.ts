@@ -194,3 +194,49 @@ export function importFitnessBackup(jsonText: string): PersistedFitnessState {
   }
   return parsed;
 }
+
+export const CLOUD_DELETES_KEY = 'kfit_v1_cloud_deletes';
+
+export interface CloudDeleteTombstone {
+  kind: 'workout' | 'routine';
+  id: string;
+  deletedAt: string;
+}
+
+export function loadCloudDeletes(
+  storage: StorageAdapter | null = getBrowserStorage()
+): CloudDeleteTombstone[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(CLOUD_DELETES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CloudDeleteTombstone[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCloudDeletes(
+  items: CloudDeleteTombstone[],
+  storage: StorageAdapter | null = getBrowserStorage()
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(CLOUD_DELETES_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function recordCloudDelete(
+  kind: 'workout' | 'routine',
+  id: string,
+  storage: StorageAdapter | null = getBrowserStorage()
+): void {
+  const existing = loadCloudDeletes(storage).filter(
+    (d) => !(d.kind === kind && d.id === id)
+  );
+  existing.push({ kind, id, deletedAt: new Date().toISOString() });
+  saveCloudDeletes(existing, storage);
+}

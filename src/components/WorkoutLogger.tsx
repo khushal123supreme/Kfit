@@ -31,6 +31,7 @@ import {
 import { ExercisePickerModal } from './ExercisePickerModal';
 import { ExerciseAnimation } from './ExerciseAnimation';
 import { ExerciseFormModal } from './ExerciseFormModal';
+import { WorkoutPhotoPicker } from './WorkoutPhotoPicker';
 import { ExerciseDefinition } from '../types/fitness';
 
 const REST_OPTIONS = [30, 45, 60, 90, 120, 150, 180];
@@ -68,6 +69,7 @@ export const WorkoutLogger: React.FC = () => {
   const [finishNotes, setFinishNotes] = useState('');
   const [saveAsRoutineFlag, setSaveAsRoutineFlag] = useState(false);
   const [shareSocialFlag, setShareSocialFlag] = useState(true);
+  const [finishPhotoUrl, setFinishPhotoUrl] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [formGuideExercise, setFormGuideExercise] = useState<ExerciseDefinition | null>(null);
 
@@ -271,6 +273,7 @@ export const WorkoutLogger: React.FC = () => {
     setFinishNotes(active.notes ?? '');
     setSaveAsRoutineFlag(!active.routineId && active.exercises.length > 0);
     setShareSocialFlag(state.settings.autoShareSocial);
+    setFinishPhotoUrl(null);
     setShowFinishModal(true);
   };
 
@@ -280,8 +283,9 @@ export const WorkoutLogger: React.FC = () => {
       saveSessionAsRoutine(saved.id, saved.name);
     }
     if (saved && shareSocialFlag) {
-      queueWorkoutForSocial(saved);
+      queueWorkoutForSocial(saved, finishPhotoUrl);
     }
+    setFinishPhotoUrl(null);
     setShowFinishModal(false);
     setActiveTab('dashboard');
   };
@@ -776,6 +780,19 @@ export const WorkoutLogger: React.FC = () => {
               />
               <span>Share to Social Feed (auto-posts as soon as online)</span>
             </label>
+
+            {shareSocialFlag && (
+              <div className="mt-3 rounded-xl border border-neutral-800 bg-[#121212] p-3">
+                <div className="mb-2 text-[11px] font-bold tracking-wide text-neutral-300 uppercase">
+                  Workout Photo (Optional)
+                </div>
+                <WorkoutPhotoPicker
+                  photoDataUrl={finishPhotoUrl}
+                  onChange={setFinishPhotoUrl}
+                  compact
+                />
+              </div>
+            )}
 
             <div className="mt-5 flex justify-end gap-2">
               <button

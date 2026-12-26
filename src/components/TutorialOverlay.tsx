@@ -81,9 +81,9 @@ const TOUR_STEPS: TourStep[] = [
     id: 'nav-social',
     targetSelector: '[data-tour="nav-social"]',
     requiredTab: 'history',
-    title: '7. Social Feed & Form Check',
+    title: '7. Social Feed, Photos & Cloud Sync',
     instruction:
-      'When online, open Social to follow friends, view their workouts, post your lifts (offline workouts auto-post!), and get 10-star form ratings on videos.',
+      'Sign in under Social to back up all your workouts and routines automatically across devices, follow friends, and share workout photos from your camera or gallery.',
     actionHint: 'Press Social or Finish Tour',
     allowRealClick: true,
   },

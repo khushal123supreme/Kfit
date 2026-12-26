@@ -78,6 +78,7 @@ export interface WorkoutSession {
   routineId?: string;
   startedAt: string;
   completedAt?: string;
+  updatedAt?: string;
   durationSeconds: number;
   notes?: string;
   exercises: WorkoutExercise[];

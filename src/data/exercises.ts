@@ -32,6 +32,7 @@ export const DEFAULT_EXERCISES: ExerciseDefinition[] = [
   { id: 'ex-face-pull', name: 'Cable Face Pull', muscleGroup: 'Shoulders', equipment: 'Cable' },
 
   // Arms
+  { id: 'ex-dumbbell-curl', name: 'Dumbbell Bicep Curl', muscleGroup: 'Arms', equipment: 'Dumbbell' },
   { id: 'ex-barbell-curl', name: 'Barbell Bicep Curl', muscleGroup: 'Arms', equipment: 'Barbell' },
   { id: 'ex-hammer-curl', name: 'Dumbbell Hammer Curl', muscleGroup: 'Arms', equipment: 'Dumbbell' },
   { id: 'ex-tricep-pushdown', name: 'Rope Tricep Pushdown', muscleGroup: 'Arms', equipment: 'Cable' },

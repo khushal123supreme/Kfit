@@ -12,6 +12,7 @@ import {
   Search,
   Share2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useSocial } from '../context/SocialContext';
@@ -26,6 +27,7 @@ import {
 } from '../utils/metrics';
 import { EditSessionModal } from './EditSessionModal';
 import { ExerciseAnimation } from './ExerciseAnimation';
+import { WorkoutPhotoPicker } from './WorkoutPhotoPicker';
 
 export const WorkoutHistory: React.FC = () => {
   const {
@@ -40,6 +42,9 @@ export const WorkoutHistory: React.FC = () => {
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingSession, setEditingSession] = useState<WorkoutSession | null>(null);
+  const [sharingSession, setSharingSession] = useState<WorkoutSession | null>(null);
+  const [sharePhotoUrl, setSharePhotoUrl] = useState<string | null>(null);
+  const [shareCaption, setShareCaption] = useState('');
   const [savedToastId, setSavedToastId] = useState<string | null>(null);
   const [sharedToastId, setSharedToastId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -168,9 +173,9 @@ export const WorkoutHistory: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          queueWorkoutForSocial(session);
-                          setSharedToastId(session.id);
-                          window.setTimeout(() => setSharedToastId(null), 2200);
+                          setSharingSession(session);
+                          setSharePhotoUrl(null);
+                          setShareCaption(session.notes ?? '');
                         }}
                         className="flex h-8 items-center gap-1 rounded-lg border border-neutral-700 bg-[#1A1A1A] px-2.5 text-xs font-semibold text-white hover:border-orange-500 hover:text-orange-400"
                         title="Share workout to Social Feed"
@@ -332,6 +337,81 @@ export const WorkoutHistory: React.FC = () => {
           session={editingSession}
           onClose={() => setEditingSession(null)}
         />
+      )}
+
+      {sharingSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share Workout to Social"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-extrabold text-white">Share to Social Feed</h2>
+                <p className="text-xs text-neutral-400">{sharingSession.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSharingSession(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-neutral-300">
+                  Workout Photo (Camera or Gallery)
+                </label>
+                <WorkoutPhotoPicker
+                  photoDataUrl={sharePhotoUrl}
+                  onChange={setSharePhotoUrl}
+                  compact
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-neutral-300">
+                  Caption / Notes (Optional)
+                </label>
+                <textarea
+                  value={shareCaption}
+                  onChange={(e) => setShareCaption(e.target.value)}
+                  rows={2}
+                  placeholder="How did the session feel?"
+                  className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs text-white placeholder-neutral-500 focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSharingSession(null)}
+                className="rounded-xl px-4 py-2 text-xs font-semibold text-neutral-300 hover:bg-neutral-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  queueWorkoutForSocial(sharingSession, sharePhotoUrl, shareCaption);
+                  const id = sharingSession.id;
+                  setSharingSession(null);
+                  setSharedToastId(id);
+                  window.setTimeout(() => setSharedToastId(null), 2200);
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-orange-400"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>{isOnline ? 'Post to Feed' : 'Queue Offline'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

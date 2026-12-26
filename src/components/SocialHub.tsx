@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CloudUpload,
+  Camera,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
   Dumbbell,
   Flame,
   Heart,
@@ -9,20 +12,19 @@ import {
   RefreshCw,
   Search,
   Send,
-  Star,
   Trash2,
   UserCheck,
   UserPlus,
   Users,
-  Video,
   WifiOff,
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { useSocial } from '../context/SocialContext';
 import { formatDurationClock, formatVolumeCompact } from '../utils/metrics';
 import { UserProfileViewerModal } from './UserProfileViewerModal';
+import { WorkoutPhotoPicker } from './WorkoutPhotoPicker';
 
-type SocialSubTab = 'feed' | 'formcheck' | 'people';
+type SocialSubTab = 'feed' | 'people';
 
 export const SocialHub: React.FC = () => {
   const { state } = useFitness();
@@ -33,12 +35,15 @@ export const SocialHub: React.FC = () => {
     socialProfile,
     pendingPosts,
     isSyncingPosts,
+    cloudSyncStatus,
     schemaError,
     signUpSocial,
     signInSocial,
     signOutSocial,
     updateSocialProfile,
+    queueWorkoutForSocial,
     syncPendingPosts,
+    syncCloudProgress,
     feedPosts,
     feedLoading,
     loadFeed,
@@ -52,12 +57,6 @@ export const SocialHub: React.FC = () => {
     loadPeople,
     followUser,
     unfollowUser,
-    formChecks,
-    formChecksLoading,
-    loadFormChecks,
-    uploadFormCheck,
-    submitFormRating,
-    deleteFormCheck,
   } = useSocial();
 
   const unit = state.settings.weightUnit;
@@ -78,6 +77,13 @@ export const SocialHub: React.FC = () => {
   const [bioDraft, setBioDraft] = useState('');
   const [shareMetricsDraft, setShareMetricsDraft] = useState(false);
 
+  // Share Workout + Photo Composer
+  const [showPostComposer, setShowPostComposer] = useState(false);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [postPhotoUrl, setPostPhotoUrl] = useState<string | null>(null);
+  const [postCaption, setPostCaption] = useState('');
+  const [postingNow, setPostingNow] = useState(false);
+
   // Feed comments
   const [openCommentsId, setOpenCommentsId] = useState<string | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
@@ -86,27 +92,30 @@ export const SocialHub: React.FC = () => {
   const [peopleQuery, setPeopleQuery] = useState('');
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
 
-  // Form Check upload & rating
-  const [showUploadForm, setShowUploadForm] = useState(false);
-  const [fcExerciseId, setFcExerciseId] = useState(state.exercises[0]?.id ?? 'ex-back-squat');
-  const [fcCaption, setFcCaption] = useState('');
-  const [fcFile, setFcFile] = useState<File | null>(null);
-  const [fcUploading, setFcUploading] = useState(false);
-  const [fcMsg, setFcMsg] = useState<string | null>(null);
-  const [ratingDrafts, setRatingDrafts] = useState<
-    Record<string, { stars: number; suggestion: string }>
-  >({});
+  const sortedSessions = useMemo(
+    () =>
+      [...state.sessions].sort(
+        (a, b) =>
+          new Date(b.completedAt ?? b.startedAt).getTime() -
+          new Date(a.completedAt ?? a.startedAt).getTime()
+      ),
+    [state.sessions]
+  );
+
+  useEffect(() => {
+    if (sortedSessions.length > 0 && !selectedSessionId) {
+      setSelectedSessionId(sortedSessions[0].id);
+    }
+  }, [sortedSessions, selectedSessionId]);
 
   useEffect(() => {
     if (!isOnline || !socialUser) return;
     if (subTab === 'feed') {
       void loadFeed(feedScope);
-    } else if (subTab === 'formcheck') {
-      void loadFormChecks();
     } else if (subTab === 'people') {
       void loadPeople();
     }
-  }, [isOnline, socialUser, subTab, feedScope, loadFeed, loadFormChecks, loadPeople]);
+  }, [isOnline, socialUser, subTab, feedScope, loadFeed, loadPeople]);
 
   const filteredPeople = useMemo(() => {
     const q = peopleQuery.trim().toLowerCase();
@@ -144,29 +153,23 @@ export const SocialHub: React.FC = () => {
     setAuthBusy(false);
   };
 
-  const handleUploadFormCheck = async (e: React.FormEvent) => {
+  const handlePublishWorkoutPost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fcFile) {
-      setFcMsg('Please select a short workout video (.mp4, .webm, or .mov).');
-      return;
-    }
-    setFcUploading(true);
-    setFcMsg(null);
-    const ex = state.exercises.find((x) => x.id === fcExerciseId);
-    const res = await uploadFormCheck({
-      exerciseId: fcExerciseId,
-      exerciseName: ex?.name ?? 'Workout Form',
-      caption: fcCaption,
-      file: fcFile,
-    });
-    setFcUploading(false);
-    if (res.error) {
-      setFcMsg(res.error);
-    } else {
-      setFcCaption('');
-      setFcFile(null);
-      setShowUploadForm(false);
-    }
+    const targetSession = sortedSessions.find((s) => s.id === selectedSessionId);
+    if (!targetSession) return;
+    setPostingNow(true);
+    queueWorkoutForSocial(
+      targetSession,
+      postPhotoUrl,
+      postCaption.trim() || targetSession.notes || undefined
+    );
+    setPostPhotoUrl(null);
+    setPostCaption('');
+    setShowPostComposer(false);
+    setPostingNow(false);
+    window.setTimeout(() => {
+      void syncPendingPosts().then(() => loadFeed(feedScope));
+    }, 150);
   };
 
   // Offline State Banner (Non-social tabs still work 100%!)
@@ -179,7 +182,7 @@ export const SocialHub: React.FC = () => {
           </div>
           <h1 className="mt-3 text-xl font-extrabold text-white">You Are Offline</h1>
           <p className="mt-1.5 text-sm text-neutral-400">
-            An internet connection is only needed for Social features (Feed, Friends & Form Check videos). Your workouts, routines, BMI & logs continue working normally offline.
+            An internet connection is only needed for Social features and Cloud Sync. Your workouts, routines, BMI & logs continue working normally offline and will back up automatically once reconnected.
           </p>
 
           {pendingPosts.length > 0 && (
@@ -195,7 +198,7 @@ export const SocialHub: React.FC = () => {
   if (authLoading) {
     return (
       <div className="rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-10 text-center text-sm text-neutral-400">
-        Connecting to KFit Social...
+        Connecting to KFit Cloud & Social...
       </div>
     );
   }
@@ -210,9 +213,9 @@ export const SocialHub: React.FC = () => {
               <Users className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-lg font-extrabold text-white">KFit Community</h1>
+              <h1 className="text-lg font-extrabold text-white">KFit Cloud & Social</h1>
               <p className="text-xs text-neutral-400">
-                Sign in to share workouts, add friends & get 10-star form feedback
+                Back up workouts across devices, add friends & share workout photos
               </p>
             </div>
           </div>
@@ -342,7 +345,7 @@ export const SocialHub: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Social Header & Sub-Tabs */}
+      {/* Social Header, Cloud Backup Status & Sub-Tabs */}
       <div className="rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -361,6 +364,30 @@ export const SocialHub: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void syncCloudProgress().then(() => loadFeed(feedScope))}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-2.5 py-1.5 text-[11px] font-bold text-neutral-300 hover:border-orange-500"
+              title="Backup all workouts, routines & profile to Supabase"
+            >
+              {cloudSyncStatus === 'syncing' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-orange-400" />
+              ) : cloudSyncStatus === 'error' ? (
+                <CloudOff className="h-3.5 w-3.5 text-orange-400" />
+              ) : cloudSyncStatus === 'synced' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-orange-400" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 text-orange-400" />
+              )}
+              <span>
+                {cloudSyncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : cloudSyncStatus === 'error'
+                    ? 'Sync Retry'
+                    : `Backed Up (${state.sessions.length})`}
+              </span>
+            </button>
+
             {socialProfile && (
               <button
                 type="button"
@@ -454,8 +481,8 @@ export const SocialHub: React.FC = () => {
           </div>
         )}
 
-        {/* Sub-tab Switcher */}
-        <div className="mt-4 grid grid-cols-3 gap-1 rounded-xl border border-neutral-800 bg-black p-1">
+        {/* 2-Tab Switcher (Feed | Friends) */}
+        <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl border border-neutral-800 bg-black p-1">
           <button
             type="button"
             onClick={() => setSubTab('feed')}
@@ -464,17 +491,6 @@ export const SocialHub: React.FC = () => {
             }`}
           >
             Feed
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('formcheck')}
-            className={`rounded-lg py-2 text-xs font-bold transition ${
-              subTab === 'formcheck'
-                ? 'bg-orange-500 text-black'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            Form Check
           </button>
           <button
             type="button"
@@ -490,10 +506,10 @@ export const SocialHub: React.FC = () => {
         </div>
       </div>
 
-      {/* SUB-TAB 1: WORKOUT FEED */}
+      {/* SUB-TAB 1: WORKOUT FEED (WITH PHOTO POSTING) */}
       {subTab === 'feed' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex gap-1 rounded-xl border border-neutral-800 bg-[#0D0D0D] p-1">
               <button
                 type="button"
@@ -515,15 +531,99 @@ export const SocialHub: React.FC = () => {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void loadFeed(feedScope)}
-              className="flex items-center gap-1 rounded-lg border border-neutral-800 bg-[#0D0D0D] px-3 py-1.5 text-xs font-semibold text-neutral-300 hover:border-orange-500"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${feedLoading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {sortedSessions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPostComposer((v) => !v)}
+                  className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-1.5 text-xs font-extrabold text-black hover:bg-orange-400"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Post Workout + Photo</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadFeed(feedScope)}
+                className="flex items-center gap-1 rounded-lg border border-neutral-800 bg-[#0D0D0D] px-3 py-1.5 text-xs font-semibold text-neutral-300 hover:border-orange-500"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${feedLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
+
+          {showPostComposer && sortedSessions.length > 0 && (
+            <form
+              onSubmit={handlePublishWorkoutPost}
+              className="space-y-3 rounded-2xl border border-orange-500/40 bg-[#0D0D0D] p-4"
+            >
+              <div className="text-xs font-bold tracking-wide text-orange-400 uppercase">
+                Share Logged Workout with Photo
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-neutral-300">
+                  Choose Workout
+                </label>
+                <select
+                  value={selectedSessionId}
+                  onChange={(e) => setSelectedSessionId(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs font-semibold text-white"
+                >
+                  {sortedSessions.slice(0, 20).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({new Date(s.completedAt ?? s.startedAt).toLocaleDateString()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-neutral-300">
+                  Add Workout Photo (Camera or Gallery)
+                </label>
+                <WorkoutPhotoPicker
+                  photoDataUrl={postPhotoUrl}
+                  onChange={setPostPhotoUrl}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-neutral-300">
+                  Caption (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={postCaption}
+                  onChange={(e) => setPostCaption(e.target.value)}
+                  placeholder="Post-workout check-in or PR note..."
+                  className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs text-white placeholder-neutral-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPostComposer(false);
+                    setPostPhotoUrl(null);
+                  }}
+                  className="px-3 py-1.5 text-xs text-neutral-400"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={postingNow}
+                  className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-orange-400 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{postingNow ? 'Posting...' : 'Publish Post'}</span>
+                </button>
+              </div>
+            </form>
+          )}
 
           {feedLoading && feedPosts.length === 0 ? (
             <div className="rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-8 text-center text-sm text-neutral-400">
@@ -547,13 +647,13 @@ export const SocialHub: React.FC = () => {
               return (
                 <article
                   key={post.id}
-                  className="rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-4 space-y-3"
+                  className="space-y-3 rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-4"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => setViewingUserId(post.user_id)}
-                      className="text-left group"
+                      className="group text-left"
                     >
                       <div className="text-sm font-bold text-white group-hover:text-orange-400">
                         {post.author?.display_name ?? 'Athlete'}{' '}
@@ -582,6 +682,15 @@ export const SocialHub: React.FC = () => {
                       <p className="mt-1 text-xs text-neutral-300 italic">"{post.notes}"</p>
                     )}
                   </div>
+
+                  {post.photo_url && (
+                    <img
+                      src={post.photo_url}
+                      alt={`${post.title} workout`}
+                      className="max-h-96 w-full rounded-xl border border-neutral-800 bg-black object-cover"
+                      loading="lazy"
+                    />
+                  )}
 
                   <div className="flex flex-wrap gap-2 text-xs tabular-nums">
                     <span className="rounded-lg bg-black px-2.5 py-1 text-neutral-300">
@@ -702,264 +811,7 @@ export const SocialHub: React.FC = () => {
         </div>
       )}
 
-      {/* SUB-TAB 2: VIDEO FORM CHECK (1-10 STAR RATINGS & SUGGESTIONS) */}
-      {subTab === 'formcheck' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-4">
-            <div>
-              <h2 className="text-sm font-extrabold text-white">Video Form Check</h2>
-              <p className="text-xs text-neutral-400">
-                Post a lift video so friends can rate form out of 10 stars & share tips
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowUploadForm((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-2 text-xs font-extrabold text-black"
-            >
-              <Video className="h-4 w-4" />
-              <span>Post Video</span>
-            </button>
-          </div>
-
-          {showUploadForm && (
-            <form
-              onSubmit={handleUploadFormCheck}
-              className="space-y-3 rounded-2xl border border-orange-500/40 bg-[#0D0D0D] p-4"
-            >
-              <div className="text-xs font-bold tracking-wide text-orange-400 uppercase">
-                Upload Form Check Clip (max 25 MB)
-              </div>
-
-              {fcMsg && (
-                <div className="rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs text-white">
-                  {fcMsg}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-neutral-300">
-                  Exercise
-                </label>
-                <select
-                  value={fcExerciseId}
-                  onChange={(e) => setFcExerciseId(e.target.value)}
-                  className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs font-semibold text-white"
-                >
-                  {state.exercises.map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      {ex.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-neutral-300">
-                  Question / Note for Friends
-                </label>
-                <input
-                  type="text"
-                  value={fcCaption}
-                  onChange={(e) => setFcCaption(e.target.value)}
-                  placeholder="e.g. How is my squat depth & bar path?"
-                  className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-xs text-white placeholder-neutral-500"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-neutral-300">
-                  Select Video File (.mp4 / .webm / .mov)
-                </label>
-                <input
-                  type="file"
-                  accept="video/mp4,video/webm,video/quicktime"
-                  onChange={(e) => setFcFile(e.target.files?.[0] ?? null)}
-                  className="w-full rounded-xl border border-neutral-700 bg-black p-2 text-xs text-neutral-300"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowUploadForm(false)}
-                  className="px-3 py-1.5 text-xs text-neutral-400"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={fcUploading}
-                  className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-black disabled:opacity-50"
-                >
-                  <CloudUpload className="h-4 w-4" />
-                  <span>{fcUploading ? 'Uploading...' : 'Publish Clip'}</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {formChecksLoading && formChecks.length === 0 ? (
-            <div className="rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-8 text-center text-sm text-neutral-400">
-              Loading form check videos...
-            </div>
-          ) : formChecks.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-neutral-800 bg-[#0D0D0D] p-8 text-center text-sm text-neutral-400">
-              No form check videos yet. Post the first clip!
-            </div>
-          ) : (
-            formChecks.map((fc) => {
-              const ratings = fc.ratings ?? [];
-              const avgStars =
-                ratings.length > 0
-                  ? (ratings.reduce((a, r) => a + r.stars, 0) / ratings.length).toFixed(1)
-                  : null;
-              const myRating = ratings.find((r) => r.user_id === socialUser.id);
-              const draft = ratingDrafts[fc.id] ?? {
-                stars: myRating?.stars ?? 8,
-                suggestion: myRating?.suggestion ?? '',
-              };
-
-              return (
-                <article
-                  key={fc.id}
-                  className="space-y-3 rounded-2xl border border-neutral-800 bg-[#0D0D0D] p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setViewingUserId(fc.user_id)}
-                      className="text-left"
-                    >
-                      <div className="text-sm font-bold text-white hover:text-orange-400">
-                        {fc.author?.display_name ?? 'Athlete'}{' '}
-                        <span className="text-xs font-semibold text-orange-400">
-                          @{fc.author?.username ?? 'user'}
-                        </span>
-                      </div>
-                      <div className="text-xs font-semibold text-neutral-400">
-                        {fc.exercise_name}
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-orange-500/15 px-2.5 py-1 text-xs font-extrabold text-orange-400 tabular-nums">
-                        <Star className="h-3.5 w-3.5 fill-orange-500 text-orange-500" />
-                        {avgStars ? `${avgStars} / 10 (${ratings.length})` : 'Unrated'}
-                      </span>
-
-                      {fc.user_id === socialUser.id && (
-                        <button
-                          type="button"
-                          onClick={() => void deleteFormCheck(fc.id, fc.video_path)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-800 hover:text-orange-400"
-                          title="Delete video"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {fc.caption && <p className="text-xs text-neutral-200">{fc.caption}</p>}
-
-                  <video
-                    src={fc.video_url}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    className="max-h-80 w-full rounded-xl border border-neutral-800 bg-black"
-                  />
-
-                  {/* 1-10 Star Rating & Suggestion Input */}
-                  <div className="space-y-2.5 rounded-xl border border-neutral-800 bg-black p-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-white">Rate Form (1–10 Stars)</span>
-                      <span className="font-extrabold text-orange-400 tabular-nums">
-                        {draft.stars} / 10
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-10 gap-1">
-                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
-                        const active = num <= draft.stars;
-                        return (
-                          <button
-                            key={num}
-                            type="button"
-                            onClick={() =>
-                              setRatingDrafts((prev) => ({
-                                ...prev,
-                                [fc.id]: { ...draft, stars: num },
-                              }))
-                            }
-                            aria-label={`Rate ${num} out of 10 stars`}
-                            className={`flex h-8 items-center justify-center rounded-md border text-[11px] font-bold transition ${
-                              active
-                                ? 'border-orange-500 bg-orange-500 text-black'
-                                : 'border-neutral-800 bg-[#0D0D0D] text-neutral-400'
-                            }`}
-                          >
-                            {num}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={draft.suggestion}
-                        onChange={(e) =>
-                          setRatingDrafts((prev) => ({
-                            ...prev,
-                            [fc.id]: { ...draft, suggestion: e.target.value },
-                          }))
-                        }
-                        placeholder="Add a form suggestion (e.g. keep chest proud)..."
-                        className="flex-1 rounded-xl border border-neutral-700 bg-[#0D0D0D] px-3 py-1.5 text-xs text-white placeholder-neutral-500 focus:border-orange-500 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void submitFormRating(fc.id, draft.stars, draft.suggestion)
-                        }
-                        className="rounded-xl bg-orange-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-orange-400"
-                      >
-                        {myRating ? 'Update' : 'Submit'}
-                      </button>
-                    </div>
-
-                    {ratings.length > 0 && (
-                      <div className="space-y-1.5 border-t border-neutral-800 pt-2">
-                        {ratings.map((rt) => (
-                          <div key={rt.id} className="text-xs">
-                            <button
-                              type="button"
-                              onClick={() => setViewingUserId(rt.user_id)}
-                              className="font-bold text-orange-400 hover:underline"
-                            >
-                              @{rt.author?.username ?? 'user'}
-                            </button>
-                            <span className="ml-2 font-bold text-white tabular-nums">
-                              {rt.stars}/10★
-                            </span>
-                            {rt.suggestion && (
-                              <span className="ml-2 text-neutral-300">{rt.suggestion}</span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* SUB-TAB 3: PEOPLE & FRIENDS */}
+      {/* SUB-TAB 2: PEOPLE & FRIENDS */}
       {subTab === 'people' && (
         <div className="space-y-3">
           <div className="relative">

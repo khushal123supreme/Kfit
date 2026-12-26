@@ -247,6 +247,15 @@ export const EXERCISE_GUIDES: Record<string, ExerciseFormGuide> = {
       'Lower under control to full arm extension.',
     ],
   },
+  'ex-dumbbell-curl': {
+    rig: 'bicep_curl',
+    focus: 'Supinated Elbow Flexion • Biceps, Brachialis',
+    cues: [
+      'Hold dumbbells at your sides with shoulders relaxed and elbows pinned near your ribs.',
+      'Curl smoothly while rotating palms upward, avoiding lower-back swing.',
+      'Squeeze your biceps at the top, then lower slowly to full extension.',
+    ],
+  },
   'ex-hammer-curl': {
     rig: 'bicep_curl',
     focus: 'Neutral Grip Flexion • Brachialis, Biceps, Forearms',

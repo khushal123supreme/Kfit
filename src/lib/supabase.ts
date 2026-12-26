@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { ExerciseDefinition, RoutineTemplate, WorkoutSession } from '../types/fitness';
 
 const SUPABASE_URL =
   import.meta.env.VITE_SUPABASE_URL || 'https://ddvfxlfzzovmtbujmrbr.supabase.co';
@@ -22,6 +23,11 @@ export interface SocialProfile {
   height_cm: number | null;
   weight_kg: number | null;
   age: number | null;
+  sex?: string | null;
+  weight_unit?: string | null;
+  weekly_goal?: number | null;
+  custom_exercises_json?: ExerciseDefinition[];
+  profile_updated_at?: string | null;
   share_body_metrics: boolean;
   created_at: string;
 }
@@ -48,6 +54,8 @@ export interface WorkoutPostRow {
   calories_burned: number;
   working_sets: number;
   notes: string | null;
+  photo_url?: string | null;
+  photo_path?: string | null;
   exercises_json: SharedExerciseSummary[];
   created_at: string;
   author?: SocialProfile;
@@ -65,29 +73,6 @@ export interface WorkoutCommentRow {
   author?: SocialProfile;
 }
 
-export interface FormRatingRow {
-  id: string;
-  form_check_id: string;
-  user_id: string;
-  stars: number;
-  suggestion: string;
-  created_at: string;
-  author?: SocialProfile;
-}
-
-export interface FormCheckRow {
-  id: string;
-  user_id: string;
-  exercise_id: string;
-  exercise_name: string;
-  caption: string;
-  video_path: string;
-  video_url: string;
-  created_at: string;
-  author?: SocialProfile;
-  ratings?: FormRatingRow[];
-}
-
 export interface PendingSocialPost {
   localSessionId: string;
   title: string;
@@ -97,6 +82,26 @@ export interface PendingSocialPost {
   caloriesBurned: number;
   workingSets: number;
   notes?: string;
+  photoDataUrl?: string;
   exercises: SharedExerciseSummary[];
   queuedAt: string;
+}
+
+export interface UserWorkoutRow {
+  id: string;
+  user_id: string;
+  client_local_id: string;
+  completed_at: string;
+  session_json: WorkoutSession;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface UserRoutineRow {
+  id: string;
+  user_id: string;
+  client_local_id: string;
+  routine_json: RoutineTemplate;
+  updated_at: string;
+  deleted_at: string | null;
 }

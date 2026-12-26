@@ -4,16 +4,17 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { User } from '@supabase/supabase-js';
 import {
-  FormCheckRow,
-  FormRatingRow,
   PendingSocialPost,
   SharedExerciseSummary,
   SocialProfile,
   supabase,
+  UserRoutineRow,
+  UserWorkoutRow,
   WorkoutCommentRow,
   WorkoutPostRow,
 } from '../lib/supabase';
@@ -23,7 +24,14 @@ import {
   getSessionCompletedSetsCount,
   getSessionVolumeKg,
 } from '../utils/metrics';
-import { WorkoutSession } from '../types/fitness';
+import { dataUrlToJpegBlob } from '../utils/photo';
+import { loadCloudDeletes, saveCloudDeletes } from '../utils/storage';
+import {
+  BiologicalSex,
+  ExerciseDefinition,
+  UserProfile,
+  WorkoutSession,
+} from '../types/fitness';
 
 const PENDING_POSTS_KEY = 'kfit_v1_pending_social_posts';
 
@@ -42,9 +50,11 @@ function savePendingPosts(posts: PendingSocialPost[]): void {
   try {
     window.localStorage.setItem(PENDING_POSTS_KEY, JSON.stringify(posts));
   } catch {
-    // Ignore storage errors
+    // Ignore storage quota errors cleanly
   }
 }
+
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
 
 interface SocialContextValue {
   isOnline: boolean;
@@ -53,6 +63,8 @@ interface SocialContextValue {
   socialProfile: SocialProfile | null;
   pendingPosts: PendingSocialPost[];
   isSyncingPosts: boolean;
+  cloudSyncStatus: CloudSyncStatus;
+  lastCloudSyncAt: string | null;
   schemaError: string | null;
 
   // Auth & Profile
@@ -70,9 +82,14 @@ interface SocialContextValue {
     share_body_metrics?: boolean;
   }) => Promise<{ error?: string }>;
 
-  // Offline Queue & Sync
-  queueWorkoutForSocial: (session: WorkoutSession) => void;
+  // Offline Queue & Full Progress Sync
+  queueWorkoutForSocial: (
+    session: WorkoutSession,
+    photoDataUrl?: string | null,
+    notesOverride?: string
+  ) => void;
   syncPendingPosts: () => Promise<number>;
+  syncCloudProgress: () => Promise<void>;
 
   // Feed
   feedPosts: WorkoutPostRow[];
@@ -95,29 +112,12 @@ interface SocialContextValue {
     posts: WorkoutPostRow[];
     error?: string;
   }>;
-
-  // Form Checks (Video + 1-10 Star Ratings & Suggestions)
-  formChecks: FormCheckRow[];
-  formChecksLoading: boolean;
-  loadFormChecks: () => Promise<void>;
-  uploadFormCheck: (input: {
-    exerciseId: string;
-    exerciseName: string;
-    caption: string;
-    file: File;
-  }) => Promise<{ error?: string }>;
-  submitFormRating: (
-    formCheckId: string,
-    stars: number,
-    suggestion: string
-  ) => Promise<{ error?: string }>;
-  deleteFormCheck: (formCheckId: string, videoPath: string) => Promise<void>;
 }
 
 const SocialContext = createContext<SocialContextValue | null>(null);
 
 export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { state } = useFitness();
+  const { state, mergeCloudBackup } = useFitness();
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -129,6 +129,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     loadPendingPosts()
   );
   const [isSyncingPosts, setIsSyncingPosts] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
 
   const [feedPosts, setFeedPosts] = useState<WorkoutPostRow[]>([]);
@@ -139,8 +141,10 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [followerIds, setFollowerIds] = useState<string[]>([]);
   const [peopleLoading, setPeopleLoading] = useState(false);
 
-  const [formChecks, setFormChecks] = useState<FormCheckRow[]>([]);
-  const [formChecksLoading, setFormChecksLoading] = useState(false);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const pullingCloudRef = useRef(false);
+  const pushingCloudRef = useRef(false);
+  const lastPushedFingerprintRef = useRef('');
 
   // Track online/offline transitions
   useEffect(() => {
@@ -154,7 +158,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
-  // Persist pending outbox queue
+  // Persist pending social posts queue
   useEffect(() => {
     savePendingPosts(pendingPosts);
   }, [pendingPosts]);
@@ -170,7 +174,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (error) {
         if (error.message.toLowerCase().includes('relation') || error.code === '42P01') {
           setSchemaError(
-            'Database tables not created yet. Run supabase/schema.sql in your Supabase SQL Editor.'
+            'Database tables not created yet. Run the updated supabase/schema.sql in your Supabase SQL Editor.'
           );
         }
         return null;
@@ -183,7 +187,6 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return prof;
       }
 
-      // Create profile from user_metadata if missing (e.g., after email confirmation)
       const meta = (user.user_metadata ?? {}) as {
         username?: string;
         display_name?: string;
@@ -211,6 +214,11 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             height_cm: state.profile?.heightCm ?? null,
             weight_kg: state.profile?.weightKg ?? null,
             age: state.profile?.age ?? null,
+            sex: state.profile?.sex ?? null,
+            weight_unit: state.settings.weightUnit,
+            weekly_goal: state.settings.weeklyGoal,
+            custom_exercises_json: state.exercises.filter((e) => e.isCustom),
+            profile_updated_at: state.profile?.updatedAt ?? null,
             share_body_metrics: false,
           },
           { onConflict: 'id' }
@@ -225,7 +233,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       return null;
     },
-    [state.profile]
+    [state.profile, state.settings.weightUnit, state.settings.weeklyGoal, state.exercises]
   );
 
   // Initialize Supabase Auth session
@@ -248,7 +256,10 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (user && navigator.onLine) {
         void ensureProfileForUser(user);
       } else if (!user) {
+        hydratedUserIdRef.current = null;
+        lastPushedFingerprintRef.current = '';
         setSocialProfile(null);
+        setCloudSyncStatus('idle');
       }
     });
 
@@ -258,44 +269,265 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [ensureProfileForUser]);
 
-  // Keep body metrics synced to social profile if share_body_metrics is enabled
-  useEffect(() => {
-    if (!isOnline || !socialUser || !socialProfile || !state.profile) return;
-    if (!socialProfile.share_body_metrics) return;
+  // Phase 1: Pull full cloud progress (workouts, routines, profile, custom exercises) on sign-in
+  const pullCloudProgress = useCallback(async () => {
+    if (!isOnline || !socialUser || !socialProfile || pullingCloudRef.current) return;
+    if (hydratedUserIdRef.current === socialUser.id) return;
 
-    const needsUpdate =
-      socialProfile.height_cm !== state.profile.heightCm ||
-      socialProfile.weight_kg !== state.profile.weightKg ||
-      socialProfile.age !== state.profile.age;
+    pullingCloudRef.current = true;
+    setCloudSyncStatus('syncing');
 
-    if (!needsUpdate) return;
+    try {
+      const [workoutsRes, routinesRes, profRes] = await Promise.all([
+        supabase.from('user_workouts').select('*').eq('user_id', socialUser.id),
+        supabase.from('user_routines').select('*').eq('user_id', socialUser.id),
+        supabase.from('profiles').select('*').eq('id', socialUser.id).maybeSingle(),
+      ]);
 
-    void supabase
-      .from('profiles')
-      .update({
-        height_cm: state.profile.heightCm,
-        weight_kg: state.profile.weightKg,
-        age: state.profile.age,
-      })
-      .eq('id', socialUser.id)
-      .then(({ data }) => {
-        if (data) {
-          setSocialProfile((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  height_cm: state.profile!.heightCm,
-                  weight_kg: state.profile!.weightKg,
-                  age: state.profile!.age,
-                }
-              : prev
+      const err = workoutsRes.error || routinesRes.error || profRes.error;
+      if (err) {
+        if (
+          err.message.toLowerCase().includes('relation') ||
+          err.code === '42P01' ||
+          err.message.toLowerCase().includes('column')
+        ) {
+          setSchemaError(
+            'Please run the latest supabase/schema.sql in Supabase SQL Editor to enable full workout & photo sync.'
           );
         }
+        setCloudSyncStatus('error');
+        return;
+      }
+
+      const wRows = (workoutsRes.data ?? []) as UserWorkoutRow[];
+      const rRows = (routinesRes.data ?? []) as UserRoutineRow[];
+      const prof = (profRes.data as SocialProfile | null) ?? socialProfile;
+
+      const cloudSessions: WorkoutSession[] = [];
+      const deletedSessionIds: string[] = [];
+      for (const row of wRows) {
+        if (row.deleted_at) {
+          deletedSessionIds.push(row.client_local_id);
+        } else if (row.session_json) {
+          cloudSessions.push(row.session_json);
+        }
+      }
+
+      const cloudRoutines = rRows
+        .filter((r) => !r.deleted_at && r.routine_json)
+        .map((r) => r.routine_json);
+      const deletedRoutineIds = rRows
+        .filter((r) => Boolean(r.deleted_at))
+        .map((r) => r.client_local_id);
+
+      let restoredProfile: UserProfile | null = null;
+      if (prof.height_cm && prof.weight_kg && prof.age) {
+        const sexVal: BiologicalSex =
+          prof.sex === 'male' || prof.sex === 'female' || prof.sex === 'other'
+            ? prof.sex
+            : 'other';
+        restoredProfile = {
+          name: prof.display_name || undefined,
+          age: Number(prof.age),
+          heightCm: Number(prof.height_cm),
+          weightKg: Number(prof.weight_kg),
+          sex: sexVal,
+          updatedAt: prof.profile_updated_at || prof.created_at || new Date().toISOString(),
+        };
+      }
+
+      const customExercises = Array.isArray(prof.custom_exercises_json)
+        ? (prof.custom_exercises_json as ExerciseDefinition[])
+        : [];
+
+      const settingsPatch =
+        prof.weight_unit === 'kg' || prof.weight_unit === 'lbs' || prof.weekly_goal
+          ? {
+              ...(prof.weight_unit === 'kg' || prof.weight_unit === 'lbs'
+                ? { weightUnit: prof.weight_unit as 'kg' | 'lbs' }
+                : {}),
+              ...(typeof prof.weekly_goal === 'number' && prof.weekly_goal >= 1
+                ? { weeklyGoal: prof.weekly_goal }
+                : {}),
+            }
+          : undefined;
+
+      mergeCloudBackup({
+        sessions: cloudSessions,
+        deletedSessionIds,
+        routines: cloudRoutines,
+        deletedRoutineIds,
+        customExercises,
+        profile: restoredProfile,
+        settingsPatch,
       });
-  }, [isOnline, socialUser, socialProfile, state.profile]);
+
+      hydratedUserIdRef.current = socialUser.id;
+      lastPushedFingerprintRef.current = '';
+      setSchemaError(null);
+      setLastCloudSyncAt(new Date().toISOString());
+      setCloudSyncStatus('synced');
+    } finally {
+      pullingCloudRef.current = false;
+    }
+  }, [isOnline, socialUser, socialProfile, mergeCloudBackup]);
+
+  useEffect(() => {
+    if (isOnline && socialUser && socialProfile && hydratedUserIdRef.current !== socialUser.id) {
+      void pullCloudProgress();
+    }
+  }, [isOnline, socialUser, socialProfile, pullCloudProgress]);
+
+  // Phase 2: Push all local workouts, routines, tombstones & profile to Supabase whenever online
+  const pushCloudProgress = useCallback(
+    async (force = false) => {
+      if (!isOnline || !socialUser || !socialProfile || pushingCloudRef.current) return;
+      if (hydratedUserIdRef.current !== socialUser.id) return;
+
+      const customExercises = state.exercises.filter((e) => e.isCustom);
+      const pendingDeletes = loadCloudDeletes();
+      const fingerprint = JSON.stringify({
+        sessions: state.sessions,
+        routines: state.routines,
+        profile: state.profile,
+        customExercises,
+        weightUnit: state.settings.weightUnit,
+        weeklyGoal: state.settings.weeklyGoal,
+        pendingDeletes,
+      });
+
+      if (!force && fingerprint === lastPushedFingerprintRef.current) {
+        return;
+      }
+
+      pushingCloudRef.current = true;
+      setCloudSyncStatus('syncing');
+
+      try {
+        const nowIso = new Date().toISOString();
+
+        // 1. Upsert active workouts
+        if (state.sessions.length > 0) {
+          const workoutRows = state.sessions.map((s) => ({
+            user_id: socialUser.id,
+            client_local_id: s.id,
+            completed_at: s.completedAt ?? s.startedAt,
+            session_json: s,
+            updated_at: s.updatedAt ?? s.completedAt ?? s.startedAt ?? nowIso,
+            deleted_at: null,
+          }));
+          const { error: wErr } = await supabase
+            .from('user_workouts')
+            .upsert(workoutRows, { onConflict: 'user_id,client_local_id' });
+          if (wErr) throw wErr;
+        }
+
+        // 2. Upsert active routines
+        if (state.routines.length > 0) {
+          const routineRows = state.routines.map((r) => ({
+            user_id: socialUser.id,
+            client_local_id: r.id,
+            routine_json: r,
+            updated_at: r.updatedAt ?? r.createdAt ?? nowIso,
+            deleted_at: null,
+          }));
+          const { error: rErr } = await supabase
+            .from('user_routines')
+            .upsert(routineRows, { onConflict: 'user_id,client_local_id' });
+          if (rErr) throw rErr;
+        }
+
+        // 3. Apply pending offline deletions as tombstones
+        if (pendingDeletes.length > 0) {
+          const workoutDeletes = pendingDeletes.filter((d) => d.kind === 'workout');
+          const routineDeletes = pendingDeletes.filter((d) => d.kind === 'routine');
+
+          for (const wd of workoutDeletes) {
+            await supabase
+              .from('user_workouts')
+              .update({ deleted_at: wd.deletedAt, updated_at: wd.deletedAt })
+              .eq('user_id', socialUser.id)
+              .eq('client_local_id', wd.id);
+          }
+          for (const rd of routineDeletes) {
+            await supabase
+              .from('user_routines')
+              .update({ deleted_at: rd.deletedAt, updated_at: rd.deletedAt })
+              .eq('user_id', socialUser.id)
+              .eq('client_local_id', rd.id);
+          }
+          saveCloudDeletes([]);
+        }
+
+        // 4. Sync personal profile, body stats, settings & custom exercises
+        const { error: pErr } = await supabase
+          .from('profiles')
+          .update({
+            height_cm: state.profile?.heightCm ?? null,
+            weight_kg: state.profile?.weightKg ?? null,
+            age: state.profile?.age ?? null,
+            sex: state.profile?.sex ?? null,
+            weight_unit: state.settings.weightUnit,
+            weekly_goal: state.settings.weeklyGoal,
+            custom_exercises_json: customExercises,
+            profile_updated_at: state.profile?.updatedAt ?? nowIso,
+          })
+          .eq('id', socialUser.id);
+        if (pErr) throw pErr;
+
+        lastPushedFingerprintRef.current = fingerprint;
+        setLastCloudSyncAt(new Date().toISOString());
+        setCloudSyncStatus('synced');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.toLowerCase().includes('relation') || msg.toLowerCase().includes('column')) {
+          setSchemaError(
+            'Please run the latest supabase/schema.sql in Supabase SQL Editor to enable full workout & photo sync.'
+          );
+        }
+        setCloudSyncStatus('error');
+      } finally {
+        pushingCloudRef.current = false;
+      }
+    },
+    [
+      isOnline,
+      socialUser,
+      socialProfile,
+      state.sessions,
+      state.routines,
+      state.profile,
+      state.exercises,
+      state.settings.weightUnit,
+      state.settings.weeklyGoal,
+    ]
+  );
+
+  // Auto-sync whenever workouts/routines/profile change or internet reconnects
+  useEffect(() => {
+    if (!isOnline || !socialUser || !socialProfile) return;
+    if (hydratedUserIdRef.current !== socialUser.id) return;
+
+    const timer = window.setTimeout(() => {
+      void pushCloudProgress(false);
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    isOnline,
+    socialUser,
+    socialProfile,
+    state.sessions,
+    state.routines,
+    state.profile,
+    state.exercises,
+    state.settings.weightUnit,
+    state.settings.weeklyGoal,
+    pushCloudProgress,
+  ]);
 
   const queueWorkoutForSocial = useCallback(
-    (session: WorkoutSession) => {
+    (session: WorkoutSession, photoDataUrl?: string | null, notesOverride?: string) => {
       const exMap = new Map(state.exercises.map((e) => [e.id, e]));
       const exercises: SharedExerciseSummary[] = session.exercises.map((ex) => ({
         exerciseId: ex.exerciseId,
@@ -318,7 +550,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         totalVolumeKg: Math.round(getSessionVolumeKg(session)),
         caloriesBurned: estimateWorkoutCalories(session, state.exercises, state.profile),
         workingSets: getSessionCompletedSetsCount(session),
-        notes: session.notes,
+        notes: notesOverride !== undefined ? notesOverride : session.notes,
+        photoDataUrl: photoDataUrl || undefined,
         exercises,
         queuedAt: new Date().toISOString(),
       };
@@ -341,21 +574,51 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const failed: PendingSocialPost[] = [];
 
     for (const post of pendingPosts) {
-      const { error } = await supabase.from('workout_posts').upsert(
-        {
-          user_id: socialUser.id,
-          client_local_id: post.localSessionId,
-          title: post.title,
-          completed_at: post.completedAt,
-          duration_seconds: post.durationSeconds,
-          total_volume_kg: post.totalVolumeKg,
-          calories_burned: post.caloriesBurned,
-          working_sets: post.workingSets,
-          notes: post.notes ?? null,
-          exercises_json: post.exercises,
-        },
-        { onConflict: 'user_id,client_local_id' }
-      );
+      let photoUrl: string | null = null;
+      let photoPath: string | null = null;
+
+      if (post.photoDataUrl) {
+        try {
+          const blob = dataUrlToJpegBlob(post.photoDataUrl);
+          const filePath = `${socialUser.id}/${post.localSessionId}-${Date.now()}.jpg`;
+          const { error: uploadErr } = await supabase.storage
+            .from('workout-photos')
+            .upload(filePath, blob, {
+              contentType: 'image/jpeg',
+              upsert: false,
+            });
+          if (!uploadErr) {
+            const { data: urlData } = supabase.storage
+              .from('workout-photos')
+              .getPublicUrl(filePath);
+            photoPath = filePath;
+            photoUrl = urlData.publicUrl;
+          }
+        } catch {
+          // Continue posting workout stats if photo conversion fails
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        user_id: socialUser.id,
+        client_local_id: post.localSessionId,
+        title: post.title,
+        completed_at: post.completedAt,
+        duration_seconds: post.durationSeconds,
+        total_volume_kg: post.totalVolumeKg,
+        calories_burned: post.caloriesBurned,
+        working_sets: post.workingSets,
+        notes: post.notes ?? null,
+        exercises_json: post.exercises,
+      };
+      if (photoUrl) {
+        payload.photo_url = photoUrl;
+        payload.photo_path = photoPath;
+      }
+
+      const { error } = await supabase
+        .from('workout_posts')
+        .upsert(payload, { onConflict: 'user_id,client_local_id' });
 
       if (error) {
         failed.push(post);
@@ -369,12 +632,21 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return syncedCount;
   }, [isOnline, socialUser, socialProfile, pendingPosts]);
 
-  // Automatically flush offline outbox whenever online + signed in
+  // Automatically flush offline social post outbox whenever online + signed in
   useEffect(() => {
     if (isOnline && socialUser && socialProfile && pendingPosts.length > 0 && !isSyncingPosts) {
       void syncPendingPosts();
     }
   }, [isOnline, socialUser, socialProfile, pendingPosts.length, isSyncingPosts, syncPendingPosts]);
+
+  const syncCloudProgress = useCallback(async () => {
+    if (!isOnline || !socialUser || !socialProfile) return;
+    if (hydratedUserIdRef.current !== socialUser.id) {
+      await pullCloudProgress();
+    }
+    await pushCloudProgress(true);
+    await syncPendingPosts();
+  }, [isOnline, socialUser, socialProfile, pullCloudProgress, pushCloudProgress, syncPendingPosts]);
 
   const signUpSocial = useCallback(
     async (input: {
@@ -439,30 +711,22 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const signOutSocial = useCallback(async () => {
     await supabase.auth.signOut();
+    hydratedUserIdRef.current = null;
+    lastPushedFingerprintRef.current = '';
     setSocialUser(null);
     setSocialProfile(null);
     setFeedPosts([]);
     setPeople([]);
-    setFormChecks([]);
+    setCloudSyncStatus('idle');
+    setLastCloudSyncAt(null);
   }, []);
 
   const updateSocialProfile = useCallback(
-    async (patch: {
-      display_name?: string;
-      bio?: string;
-      share_body_metrics?: boolean;
-    }) => {
-      if (!socialUser) return { error: 'Not signed in.' };
-      const payload: Record<string, unknown> = { ...patch };
-      if (patch.share_body_metrics && state.profile) {
-        payload.height_cm = state.profile.heightCm;
-        payload.weight_kg = state.profile.weightKg;
-        payload.age = state.profile.age;
-      }
-
+    async (patch: { display_name?: string; bio?: string; share_body_metrics?: boolean }) => {
+      if (!socialUser || !isOnline) return { error: 'Internet connection required.' };
       const { data, error } = await supabase
         .from('profiles')
-        .update(payload)
+        .update(patch)
         .eq('id', socialUser.id)
         .select('*')
         .single();
@@ -471,32 +735,26 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (data) setSocialProfile(data as SocialProfile);
       return {};
     },
-    [socialUser, state.profile]
+    [socialUser, isOnline]
   );
 
   const loadPeople = useCallback(async () => {
     if (!isOnline || !socialUser) return;
     setPeopleLoading(true);
 
-    const [profilesRes, followsRes] = await Promise.all([
-      supabase.from('profiles').select('*').order('created_at', { ascending: false }).limit(100),
-      supabase.from('follows').select('*'),
+    const [profilesRes, followingRes, followersRes] = await Promise.all([
+      supabase.from('profiles').select('*').order('created_at', { ascending: false }).limit(80),
+      supabase.from('follows').select('following_id').eq('follower_id', socialUser.id),
+      supabase.from('follows').select('follower_id').eq('following_id', socialUser.id),
     ]);
 
-    if (profilesRes.data) {
-      setPeople(profilesRes.data as SocialProfile[]);
+    if (profilesRes.data) setPeople(profilesRes.data as SocialProfile[]);
+    if (followingRes.data) {
+      setFollowingIds(followingRes.data.map((r) => r.following_id as string));
     }
-
-    if (followsRes.data) {
-      const fList = followsRes.data as Array<{ follower_id: string; following_id: string }>;
-      setFollowingIds(
-        fList.filter((f) => f.follower_id === socialUser.id).map((f) => f.following_id)
-      );
-      setFollowerIds(
-        fList.filter((f) => f.following_id === socialUser.id).map((f) => f.follower_id)
-      );
+    if (followersRes.data) {
+      setFollowerIds(followersRes.data.map((r) => r.follower_id as string));
     }
-
     setPeopleLoading(false);
   }, [isOnline, socialUser]);
 
@@ -517,13 +775,12 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         followingSet.add(socialUser.id);
       }
 
-      const postsQuery = supabase
+      const { data: postsData, error } = await supabase
         .from('workout_posts')
         .select('*')
         .order('completed_at', { ascending: false })
         .limit(50);
 
-      const { data: postsData, error } = await postsQuery;
       if (error || !postsData) {
         setFeedLoading(false);
         return;
@@ -569,18 +826,18 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         commentsByPost.set(cm.post_id, arr);
       }
 
-      const enriched = rawPosts.map((post) => {
-        const likes = likesByPost.get(post.id) ?? [];
+      const hydrated: WorkoutPostRow[] = rawPosts.map((p) => {
+        const likes = likesByPost.get(p.id) ?? [];
         return {
-          ...post,
-          author: profMap.get(post.user_id),
+          ...p,
+          author: profMap.get(p.user_id),
           likes_count: likes.length,
           liked_by_me: likes.some((l) => l.user_id === socialUser.id),
-          comments: commentsByPost.get(post.id) ?? [],
+          comments: commentsByPost.get(p.id) ?? [],
         };
       });
 
-      setFeedPosts(enriched);
+      setFeedPosts(hydrated);
       setFeedLoading(false);
     },
     [isOnline, socialUser, followingIds]
@@ -654,6 +911,10 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const deletePost = useCallback(
     async (postId: string) => {
       if (!socialUser || !isOnline) return;
+      const target = feedPosts.find((p) => p.id === postId);
+      if (target?.photo_path) {
+        await supabase.storage.from('workout-photos').remove([target.photo_path]);
+      }
       const { error } = await supabase
         .from('workout_posts')
         .delete()
@@ -663,7 +924,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setFeedPosts((prev) => prev.filter((p) => p.id !== postId));
       }
     },
-    [socialUser, isOnline]
+    [socialUser, isOnline, feedPosts]
   );
 
   const followUser = useCallback(
@@ -718,143 +979,6 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [isOnline, socialUser]
   );
 
-  const loadFormChecks = useCallback(async () => {
-    if (!isOnline || !socialUser) return;
-    setFormChecksLoading(true);
-
-    const { data: fcData, error } = await supabase
-      .from('form_checks')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(40);
-
-    if (error || !fcData) {
-      setFormChecksLoading(false);
-      return;
-    }
-
-    const rows = fcData as FormCheckRow[];
-    if (rows.length === 0) {
-      setFormChecks([]);
-      setFormChecksLoading(false);
-      return;
-    }
-
-    const fcIds = rows.map((r) => r.id);
-    const [profilesRes, ratingsRes] = await Promise.all([
-      supabase.from('profiles').select('*'),
-      supabase
-        .from('form_ratings')
-        .select('*')
-        .in('form_check_id', fcIds)
-        .order('created_at', { ascending: false }),
-    ]);
-
-    const profMap = new Map<string, SocialProfile>(
-      ((profilesRes.data ?? []) as SocialProfile[]).map((p) => [p.id, p])
-    );
-
-    const ratingsByFc = new Map<string, FormRatingRow[]>();
-    for (const rt of (ratingsRes.data ?? []) as FormRatingRow[]) {
-      const arr = ratingsByFc.get(rt.form_check_id) ?? [];
-      arr.push({ ...rt, author: profMap.get(rt.user_id) });
-      ratingsByFc.set(rt.form_check_id, arr);
-    }
-
-    setFormChecks(
-      rows.map((fc) => ({
-        ...fc,
-        author: profMap.get(fc.user_id),
-        ratings: ratingsByFc.get(fc.id) ?? [],
-      }))
-    );
-    setFormChecksLoading(false);
-  }, [isOnline, socialUser]);
-
-  const uploadFormCheck = useCallback(
-    async (input: {
-      exerciseId: string;
-      exerciseName: string;
-      caption: string;
-      file: File;
-    }) => {
-      if (!socialUser || !isOnline) {
-        return { error: 'Internet connection and sign-in required to upload videos.' };
-      }
-
-      const maxBytes = 25 * 1024 * 1024;
-      if (input.file.size > maxBytes) {
-        return { error: 'Video must be 25 MB or smaller (try a 15–30 second clip).' };
-      }
-
-      const ext = input.file.name.split('.').pop()?.toLowerCase() || 'mp4';
-      const filePath = `${socialUser.id}/${Date.now()}.${ext}`;
-
-      const { error: uploadErr } = await supabase.storage
-        .from('form-videos')
-        .upload(filePath, input.file, {
-          contentType: input.file.type || 'video/mp4',
-          upsert: false,
-        });
-
-      if (uploadErr) return { error: uploadErr.message };
-
-      const { data: urlData } = supabase.storage.from('form-videos').getPublicUrl(filePath);
-      const { error: insertErr } = await supabase.from('form_checks').insert({
-        user_id: socialUser.id,
-        exercise_id: input.exerciseId,
-        exercise_name: input.exerciseName,
-        caption: input.caption.trim(),
-        video_path: filePath,
-        video_url: urlData.publicUrl,
-      });
-
-      if (insertErr) return { error: insertErr.message };
-      await loadFormChecks();
-      return {};
-    },
-    [socialUser, isOnline, loadFormChecks]
-  );
-
-  const submitFormRating = useCallback(
-    async (formCheckId: string, stars: number, suggestion: string) => {
-      if (!socialUser || !isOnline) {
-        return { error: 'Internet connection required to rate form.' };
-      }
-      const safeStars = Math.max(1, Math.min(10, Math.round(stars)));
-      const { error } = await supabase.from('form_ratings').upsert(
-        {
-          form_check_id: formCheckId,
-          user_id: socialUser.id,
-          stars: safeStars,
-          suggestion: suggestion.trim(),
-        },
-        { onConflict: 'form_check_id,user_id' }
-      );
-
-      if (error) return { error: error.message };
-      await loadFormChecks();
-      return {};
-    },
-    [socialUser, isOnline, loadFormChecks]
-  );
-
-  const deleteFormCheck = useCallback(
-    async (formCheckId: string, videoPath: string) => {
-      if (!socialUser || !isOnline) return;
-      await supabase.storage.from('form-videos').remove([videoPath]);
-      const { error } = await supabase
-        .from('form_checks')
-        .delete()
-        .eq('id', formCheckId)
-        .eq('user_id', socialUser.id);
-      if (!error) {
-        setFormChecks((prev) => prev.filter((f) => f.id !== formCheckId));
-      }
-    },
-    [socialUser, isOnline]
-  );
-
   const value = useMemo<SocialContextValue>(
     () => ({
       isOnline,
@@ -863,6 +987,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       socialProfile,
       pendingPosts,
       isSyncingPosts,
+      cloudSyncStatus,
+      lastCloudSyncAt,
       schemaError,
       signUpSocial,
       signInSocial,
@@ -870,6 +996,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateSocialProfile,
       queueWorkoutForSocial,
       syncPendingPosts,
+      syncCloudProgress,
       feedPosts,
       feedLoading,
       loadFeed,
@@ -884,12 +1011,6 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       followUser,
       unfollowUser,
       fetchUserHistory,
-      formChecks,
-      formChecksLoading,
-      loadFormChecks,
-      uploadFormCheck,
-      submitFormRating,
-      deleteFormCheck,
     }),
     [
       isOnline,
@@ -898,6 +1019,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       socialProfile,
       pendingPosts,
       isSyncingPosts,
+      cloudSyncStatus,
+      lastCloudSyncAt,
       schemaError,
       signUpSocial,
       signInSocial,
@@ -905,6 +1028,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateSocialProfile,
       queueWorkoutForSocial,
       syncPendingPosts,
+      syncCloudProgress,
       feedPosts,
       feedLoading,
       loadFeed,
@@ -919,12 +1043,6 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       followUser,
       unfollowUser,
       fetchUserHistory,
-      formChecks,
-      formChecksLoading,
-      loadFormChecks,
-      uploadFormCheck,
-      submitFormRating,
-      deleteFormCheck,
     ]
   );
 

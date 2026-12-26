@@ -24,6 +24,23 @@ allprojects {
     }
 }
 
+// Allow local builds on newer JDKs (e.g. JDK 25) when JDK 21 isn't installed separately
+subprojects { sub ->
+    def currentMajor = JavaVersion.current().majorVersion.toInteger()
+    if (currentMajor > 21) {
+        sub.afterEvaluate {
+            def kotlinExt = sub.extensions.findByName('kotlin')
+            if (kotlinExt != null && kotlinExt.metaClass.respondsTo(kotlinExt, 'jvmToolchain', int)) {
+                kotlinExt.jvmToolchain(currentMajor)
+            }
+            def javaExt = sub.extensions.findByName('java')
+            if (javaExt != null) {
+                javaExt.toolchain.languageVersion.set(JavaLanguageVersion.of(currentMajor))
+            }
+        }
+    }
+}
+
 task clean(type: Delete) {
     delete rootProject.buildDir
 }

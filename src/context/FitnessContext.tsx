@@ -19,7 +19,9 @@ import {
   createEmptyState,
   exportFitnessBackup,
   importFitnessBackup,
+  loadCloudDeletes,
   loadFitnessState,
+  recordCloudDelete,
   saveFitnessState,
 } from '../utils/storage';
 import { getPreviousSetPerformance } from '../utils/metrics';
@@ -85,6 +87,17 @@ interface FitnessContextValue {
   // History Actions
   updateWorkoutSession: (updatedSession: WorkoutSession) => void;
   deleteWorkoutSession: (sessionId: string) => void;
+
+  // Cloud Sync Merge
+  mergeCloudBackup: (backup: {
+    sessions: WorkoutSession[];
+    deletedSessionIds?: string[];
+    routines: RoutineTemplate[];
+    deletedRoutineIds?: string[];
+    customExercises?: ExerciseDefinition[];
+    profile?: UserProfile | null;
+    settingsPatch?: Partial<AppSettings>;
+  }) => void;
 
   // Profile & Settings Actions
   saveProfile: (profile: Omit<UserProfile, 'updatedAt'>) => void;
@@ -515,6 +528,7 @@ export const FitnessProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...state.activeWorkout,
       name: state.activeWorkout.name.trim() || 'Workout Session',
       completedAt: now.toISOString(),
+      updatedAt: now.toISOString(),
       durationSeconds,
       notes: notes !== undefined ? notes : state.activeWorkout.notes,
       exercises:
@@ -622,6 +636,7 @@ export const FitnessProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [state.routines]);
 
   const deleteRoutine = useCallback((routineId: string) => {
+    recordCloudDelete('routine', routineId);
     setState((prev) => ({
       ...prev,
       routines: prev.routines.filter((r) => r.id !== routineId),
@@ -662,20 +677,143 @@ export const FitnessProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const updateWorkoutSession = useCallback((updatedSession: WorkoutSession) => {
+    const stamped: WorkoutSession = {
+      ...updatedSession,
+      updatedAt: new Date().toISOString(),
+    };
     setState((prev) => ({
       ...prev,
       sessions: prev.sessions.map((s) =>
-        s.id === updatedSession.id ? updatedSession : s
+        s.id === stamped.id ? stamped : s
       ),
     }));
   }, []);
 
   const deleteWorkoutSession = useCallback((sessionId: string) => {
+    recordCloudDelete('workout', sessionId);
     setState((prev) => ({
       ...prev,
       sessions: prev.sessions.filter((s) => s.id !== sessionId),
     }));
   }, []);
+
+  const mergeCloudBackup = useCallback(
+    (backup: {
+      sessions: WorkoutSession[];
+      deletedSessionIds?: string[];
+      routines: RoutineTemplate[];
+      deletedRoutineIds?: string[];
+      customExercises?: ExerciseDefinition[];
+      profile?: UserProfile | null;
+      settingsPatch?: Partial<AppSettings>;
+    }) => {
+      const localDeletes = loadCloudDeletes();
+      const localDeletedWorkoutIds = new Set(
+        localDeletes.filter((d) => d.kind === 'workout').map((d) => d.id)
+      );
+      const localDeletedRoutineIds = new Set(
+        localDeletes.filter((d) => d.kind === 'routine').map((d) => d.id)
+      );
+      const remoteDeletedWorkoutIds = new Set(backup.deletedSessionIds ?? []);
+      const remoteDeletedRoutineIds = new Set(backup.deletedRoutineIds ?? []);
+
+      setState((prev) => {
+        // 1. Merge Sessions
+        const sessionMap = new Map<string, WorkoutSession>();
+        for (const ls of prev.sessions) {
+          if (!remoteDeletedWorkoutIds.has(ls.id) && !localDeletedWorkoutIds.has(ls.id)) {
+            sessionMap.set(ls.id, ls);
+          }
+        }
+        for (const cs of backup.sessions) {
+          if (localDeletedWorkoutIds.has(cs.id) || remoteDeletedWorkoutIds.has(cs.id)) continue;
+          const existing = sessionMap.get(cs.id);
+          if (!existing) {
+            sessionMap.set(cs.id, cs);
+          } else {
+            const existingTs = new Date(
+              existing.updatedAt ?? existing.completedAt ?? existing.startedAt
+            ).getTime();
+            const cloudTs = new Date(
+              cs.updatedAt ?? cs.completedAt ?? cs.startedAt
+            ).getTime();
+            if (cloudTs > existingTs) {
+              sessionMap.set(cs.id, cs);
+            }
+          }
+        }
+        const mergedSessions = Array.from(sessionMap.values()).sort((a, b) => {
+          const ta = new Date(a.completedAt ?? a.startedAt).getTime();
+          const tb = new Date(b.completedAt ?? b.startedAt).getTime();
+          return tb - ta;
+        });
+
+        // 2. Merge Routines
+        const routineMap = new Map<string, RoutineTemplate>();
+        for (const lr of prev.routines) {
+          if (!remoteDeletedRoutineIds.has(lr.id) && !localDeletedRoutineIds.has(lr.id)) {
+            routineMap.set(lr.id, lr);
+          }
+        }
+        for (const cr of backup.routines) {
+          if (localDeletedRoutineIds.has(cr.id) || remoteDeletedRoutineIds.has(cr.id)) continue;
+          const existing = routineMap.get(cr.id);
+          if (!existing) {
+            routineMap.set(cr.id, cr);
+          } else {
+            const existingTs = new Date(existing.updatedAt ?? existing.createdAt).getTime();
+            const cloudTs = new Date(cr.updatedAt ?? cr.createdAt).getTime();
+            if (cloudTs > existingTs) {
+              routineMap.set(cr.id, cr);
+            }
+          }
+        }
+        const mergedRoutines = Array.from(routineMap.values()).sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+
+        // 3. Merge Custom Exercises
+        const exMap = new Map(prev.exercises.map((e) => [e.id, e]));
+        for (const ce of backup.customExercises ?? []) {
+          if (ce && ce.id && !exMap.has(ce.id)) {
+            exMap.set(ce.id, ce);
+          }
+        }
+
+        // 4. Restore Profile if missing or cloud is newer
+        let nextProfile = prev.profile;
+        if (backup.profile) {
+          if (!prev.profile) {
+            nextProfile = backup.profile;
+          } else {
+            const localProfTs = new Date(prev.profile.updatedAt).getTime();
+            const cloudProfTs = new Date(backup.profile.updatedAt).getTime();
+            if (cloudProfTs > localProfTs) {
+              nextProfile = backup.profile;
+            }
+          }
+        }
+
+        // Apply settings patch if restoring onto a fresh device with no profile yet
+        const nextSettings =
+          !prev.profile && backup.settingsPatch
+            ? { ...prev.settings, ...backup.settingsPatch }
+            : prev.settings;
+
+        return {
+          ...prev,
+          sessions: mergedSessions,
+          routines: mergedRoutines,
+          exercises: Array.from(exMap.values()),
+          profile: nextProfile,
+          settings: nextSettings,
+          tutorialCompleted:
+            prev.tutorialCompleted || Boolean(nextProfile) || mergedSessions.length > 0,
+        };
+      });
+    },
+    []
+  );
 
   const saveProfile = useCallback((profileInput: Omit<UserProfile, 'updatedAt'>) => {
     const saved: UserProfile = {
@@ -754,6 +892,7 @@ export const FitnessProvider: React.FC<{ children: React.ReactNode }> = ({ child
       saveSessionAsRoutine,
       updateWorkoutSession,
       deleteWorkoutSession,
+      mergeCloudBackup,
       saveProfile,
       setTutorialCompleted,
       updateSettings,
@@ -791,6 +930,7 @@ export const FitnessProvider: React.FC<{ children: React.ReactNode }> = ({ child
       saveSessionAsRoutine,
       updateWorkoutSession,
       deleteWorkoutSession,
+      mergeCloudBackup,
       saveProfile,
       setTutorialCompleted,
       updateSettings,
