@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultRestSeconds: 90,
   soundEnabled: true,
   hapticsEnabled: true,
+  autoShareSocial: true,
 };
 
 function mergeExercisesWithDefaults(saved: ExerciseDefinition[] | undefined): ExerciseDefinition[] {

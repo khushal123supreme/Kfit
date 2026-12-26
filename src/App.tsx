@@ -6,14 +6,17 @@ import {
   LayoutList,
   Settings,
   User,
+  Users,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { FitnessProvider, useFitness } from './context/FitnessContext';
+import { SocialProvider, useSocial } from './context/SocialContext';
 import { AppTab } from './types/fitness';
 import { Dashboard } from './components/Dashboard';
 import { WorkoutLogger } from './components/WorkoutLogger';
 import { RoutineBuilder } from './components/RoutineBuilder';
 import { WorkoutHistory } from './components/WorkoutHistory';
+import { SocialHub } from './components/SocialHub';
 import { RestTimer } from './components/RestTimer';
 import { SettingsModal } from './components/SettingsModal';
 import { ProfileModal } from './components/ProfileModal';
@@ -29,10 +32,12 @@ const NAV_ITEMS: Array<{
   { id: 'workout', label: 'Workout', icon: Dumbbell },
   { id: 'routines', label: 'Routines', icon: LayoutList },
   { id: 'history', label: 'Logs', icon: Calendar },
+  { id: 'social', label: 'Social', icon: Users },
 ];
 
 const AppShell: React.FC = () => {
   const { state, activeTab, setActiveTab, setTutorialCompleted, updateSettings } = useFitness();
+  const { pendingPosts } = useSocial();
   const [showSplash, setShowSplash] = useState(true);
   const handleSplashFinish = useCallback(() => setShowSplash(false), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -86,6 +91,11 @@ const AppShell: React.FC = () => {
                   <span>{item.label}</span>
                 </span>
                 {item.id === 'workout' && hasActiveWorkout && (
+                  <span
+                    className={`h-2 w-2 rounded-full ${active ? 'bg-black' : 'bg-orange-500'}`}
+                  />
+                )}
+                {item.id === 'social' && pendingPosts.length > 0 && (
                   <span
                     className={`h-2 w-2 rounded-full ${active ? 'bg-black' : 'bg-orange-500'}`}
                   />
@@ -192,6 +202,7 @@ const AppShell: React.FC = () => {
           {activeTab === 'workout' && <WorkoutLogger />}
           {activeTab === 'routines' && <RoutineBuilder />}
           {activeTab === 'history' && <WorkoutHistory />}
+          {activeTab === 'social' && <SocialHub />}
         </div>
       </main>
 
@@ -203,7 +214,7 @@ const AppShell: React.FC = () => {
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-neutral-800 bg-[#0A0A0A] md:hidden"
         aria-label="Mobile Navigation"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -220,6 +231,9 @@ const AppShell: React.FC = () => {
                 <div className="relative">
                   <Icon className="h-5 w-5" />
                   {item.id === 'workout' && hasActiveWorkout && (
+                    <span className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-orange-500" />
+                  )}
+                  {item.id === 'social' && pendingPosts.length > 0 && (
                     <span className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-orange-500" />
                   )}
                 </div>
@@ -278,7 +292,9 @@ const AppShell: React.FC = () => {
 export const App: React.FC = () => {
   return (
     <FitnessProvider>
-      <AppShell />
+      <SocialProvider>
+        <AppShell />
+      </SocialProvider>
     </FitnessProvider>
   );
 };

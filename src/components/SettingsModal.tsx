@@ -227,6 +227,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="h-4 w-4 accent-orange-500"
               />
             </label>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-neutral-800 bg-black px-4 py-3">
+              <div>
+                <div className="text-sm font-semibold text-white">Auto-Share Finished Workouts</div>
+                <div className="text-xs text-neutral-400">
+                  Queues offline & posts to Social automatically when online
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoShareSocial}
+                onChange={(e) => updateSettings({ autoShareSocial: e.target.checked })}
+                className="h-4 w-4 accent-orange-500"
+              />
+            </label>
           </div>
 
           {/* Local Storage & Backup */}

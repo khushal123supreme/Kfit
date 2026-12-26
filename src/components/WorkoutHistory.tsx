@@ -10,9 +10,11 @@ import {
   Flame,
   RotateCcw,
   Search,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
+import { useSocial } from '../context/SocialContext';
 import { WorkoutSession } from '../types/fitness';
 import {
   estimateWorkoutCalories,
@@ -32,12 +34,14 @@ export const WorkoutHistory: React.FC = () => {
     saveSessionAsRoutine,
     deleteWorkoutSession,
   } = useFitness();
+  const { queueWorkoutForSocial, isOnline } = useSocial();
 
   const unit = state.settings.weightUnit;
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingSession, setEditingSession] = useState<WorkoutSession | null>(null);
   const [savedToastId, setSavedToastId] = useState<string | null>(null);
+  const [sharedToastId, setSharedToastId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const exerciseMap = useMemo(
@@ -161,6 +165,26 @@ export const WorkoutHistory: React.FC = () => {
                     </button>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          queueWorkoutForSocial(session);
+                          setSharedToastId(session.id);
+                          window.setTimeout(() => setSharedToastId(null), 2200);
+                        }}
+                        className="flex h-8 items-center gap-1 rounded-lg border border-neutral-700 bg-[#1A1A1A] px-2.5 text-xs font-semibold text-white hover:border-orange-500 hover:text-orange-400"
+                        title="Share workout to Social Feed"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                          {sharedToastId === session.id
+                            ? isOnline
+                              ? 'Posted!'
+                              : 'Queued!'
+                            : 'Share'}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => setEditingSession(session)}

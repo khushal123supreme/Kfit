@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
+import { useSocial } from '../context/SocialContext';
 import {
   calculateEpley1RM,
   displayToKg,
@@ -55,6 +56,7 @@ export const WorkoutLogger: React.FC = () => {
     startRestTimer,
     saveSessionAsRoutine,
   } = useFitness();
+  const { queueWorkoutForSocial } = useSocial();
 
   const unit = state.settings.weightUnit;
   const active = state.activeWorkout;
@@ -65,6 +67,7 @@ export const WorkoutLogger: React.FC = () => {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [finishNotes, setFinishNotes] = useState('');
   const [saveAsRoutineFlag, setSaveAsRoutineFlag] = useState(false);
+  const [shareSocialFlag, setShareSocialFlag] = useState(true);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [formGuideExercise, setFormGuideExercise] = useState<ExerciseDefinition | null>(null);
 
@@ -267,6 +270,7 @@ export const WorkoutLogger: React.FC = () => {
   const handleOpenFinish = () => {
     setFinishNotes(active.notes ?? '');
     setSaveAsRoutineFlag(!active.routineId && active.exercises.length > 0);
+    setShareSocialFlag(state.settings.autoShareSocial);
     setShowFinishModal(true);
   };
 
@@ -274,6 +278,9 @@ export const WorkoutLogger: React.FC = () => {
     const saved = finishActiveWorkout(finishNotes);
     if (saved && saveAsRoutineFlag) {
       saveSessionAsRoutine(saved.id, saved.name);
+    }
+    if (saved && shareSocialFlag) {
+      queueWorkoutForSocial(saved);
     }
     setShowFinishModal(false);
     setActiveTab('dashboard');
@@ -759,6 +766,16 @@ export const WorkoutLogger: React.FC = () => {
                 <span>Also save this workout as a reusable Routine Template</span>
               </label>
             )}
+
+            <label className="mt-2 flex cursor-pointer items-center gap-2.5 rounded-xl border border-neutral-800 bg-black px-3 py-2.5 text-xs text-neutral-200">
+              <input
+                type="checkbox"
+                checked={shareSocialFlag}
+                onChange={(e) => setShareSocialFlag(e.target.checked)}
+                className="h-4 w-4 accent-orange-500"
+              />
+              <span>Share to Social Feed (auto-posts as soon as online)</span>
+            </label>
 
             <div className="mt-5 flex justify-end gap-2">
               <button

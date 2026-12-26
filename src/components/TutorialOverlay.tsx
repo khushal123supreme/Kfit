@@ -74,7 +74,17 @@ const TOUR_STEPS: TourStep[] = [
     title: '6. Review, Edit & Delete Logs',
     instruction:
       'Press Logs anytime to see every finished workout with calories burned, and edit sets or delete sessions whenever you want.',
-    actionHint: 'Press Logs or Finish Tour',
+    actionHint: 'Press Logs to continue',
+    allowRealClick: true,
+  },
+  {
+    id: 'nav-social',
+    targetSelector: '[data-tour="nav-social"]',
+    requiredTab: 'history',
+    title: '7. Social Feed & Form Check',
+    instruction:
+      'When online, open Social to follow friends, view their workouts, post your lifts (offline workouts auto-post!), and get 10-star form ratings on videos.',
+    actionHint: 'Press Social or Finish Tour',
     allowRealClick: true,
   },
 ];

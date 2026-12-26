@@ -90,6 +90,7 @@ export interface AppSettings {
   defaultRestSeconds: number;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
+  autoShareSocial: boolean;
 }
 
 export interface RestTimerState {
@@ -101,7 +102,7 @@ export interface RestTimerState {
   exerciseName?: string;
 }
 
-export type AppTab = 'dashboard' | 'workout' | 'routines' | 'history';
+export type AppTab = 'dashboard' | 'workout' | 'routines' | 'history' | 'social';
 
 export interface PersistedFitnessState {
   version: number;
